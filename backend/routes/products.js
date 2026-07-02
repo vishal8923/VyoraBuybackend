@@ -4,65 +4,59 @@ const Cache = require('../models/Cache');
 
 const router = express.Router();
 
-async function fetchAmazon(query) {
-  try {
-    const response = await axios.get('https://serpapi.com/search.json', {
-      params: {
-        engine: 'amazon',
-        api_key: process.env.SERPAPI_KEY,
-        q: query,
-        amazon_domain: 'amazon.com'
-      },
-      timeout: 15000
-    });
-
-    const results = [];
-    const items = response.data.organic_results || [];
-
-    for (const item of items.slice(0, 10)) {
-      results.push({
-        productId: `amz_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-        title: item.title || '',
-        price: item.price || item.extracted_price || '',
-        image: item.thumbnail || item.image || '',
-        link: item.link || item.product_link || '#',
-        rating: item.rating || '',
-        reviews: item.reviews || '',
-        source: 'Amazon'
-      });
-    }
-
-    return results;
-  } catch (error) {
-    return [];
-  }
+function parsePrice(priceStr) {
+  if (!priceStr) return '';
+  const match = priceStr.replace(/,/g, '').match(/\d+\.?\d*/);
+  return match ? `$${parseFloat(match[0]).toFixed(2)}` : priceStr;
 }
 
-async function fetchWalmart(query) {
+function getStoreName(source) {
+  if (!source) return 'Store';
+  const s = source.toLowerCase();
+  if (s.includes('amazon')) return 'Amazon';
+  if (s.includes('walmart')) return 'Walmart';
+  if (s.includes('flipkart')) return 'Flipkart';
+  if (s.includes('best buy') || s.includes('bestbuy')) return 'Best Buy';
+  if (s.includes('target')) return 'Target';
+  if (s.includes('ebay')) return 'eBay';
+  if (s.includes('costco')) return 'Costco';
+  if (s.includes('walmart')) return 'Walmart';
+  return source;
+}
+
+async function fetchGoogleShopping(query) {
   try {
     const response = await axios.get('https://serpapi.com/search.json', {
       params: {
-        engine: 'walmart',
+        engine: 'google_shopping',
         api_key: process.env.SERPAPI_KEY,
         q: query,
-        api: 'beta'
+        gl: 'us',
+        hl: 'en',
+        google_domain: 'google.com'
       },
       timeout: 15000
     });
 
     const results = [];
-    const items = response.data.organic_results || [];
+    const items = response.data.shopping_results || [];
 
-    for (const item of items.slice(0, 10)) {
+    for (const item of items.slice(0, 20)) {
+      const storeName = getStoreName(item.source);
+      let image = item.thumbnail || '';
+      if (image && !image.startsWith('http')) {
+        image = '';
+      }
+
       results.push({
-        productId: `wmt_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+        productId: `gs_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
         title: item.title || '',
-        price: item.price || item.extracted_price || '',
-        image: item.thumbnail || item.image || '',
-        link: item.link || item.product_page || '#',
-        rating: item.rating || '',
-        reviews: item.reviews || '',
-        source: 'Walmart'
+        price: item.price || parsePrice(item.extracted_price) || '',
+        image: image,
+        link: item.product_link || `https://www.google.com/search?q=${encodeURIComponent(item.title)}`,
+        rating: item.rating ? item.rating.toString() : '',
+        reviews: item.reviews ? item.reviews.toString() : '',
+        source: storeName
       });
     }
 
@@ -95,35 +89,28 @@ async function fetchFlipkart(query) {
     const results = [];
     const data = response.data;
 
+    let products = [];
+
     if (data && data.products) {
-      for (const item of data.products.slice(0, 10)) {
-        results.push({
-          productId: `fk_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-          title: item.title || '',
-          price: item.price || '',
-          image: item.image_url || '',
-          link: item.product_link ? `https://www.flipkart.com${item.product_link}` : '#',
-          rating: item.rating || '',
-          reviews: '',
-          source: 'Flipkart'
-        });
-      }
+      products = data.products;
     } else if (data && data.result) {
       const parsed = typeof data.result === 'string' ? JSON.parse(data.result) : data.result;
-      if (parsed.products) {
-        for (const item of parsed.products.slice(0, 10)) {
-          results.push({
-            productId: `fk_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-            title: item.title || '',
-            price: item.price || '',
-            image: item.image_url || '',
-            link: item.product_link ? `https://www.flipkart.com${item.product_link}` : '#',
-            rating: item.rating || '',
-            reviews: '',
-            source: 'Flipkart'
-          });
-        }
+      if (parsed && parsed.products) {
+        products = parsed.products;
       }
+    }
+
+    for (const item of products.slice(0, 10)) {
+      results.push({
+        productId: `fk_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+        title: item.title || '',
+        price: item.price || '',
+        image: item.image_url || '',
+        link: item.product_link ? `https://www.flipkart.com${item.product_link}` : '#',
+        rating: item.rating ? item.rating.toString() : '',
+        reviews: '',
+        source: 'Flipkart'
+      });
     }
 
     return results;
@@ -142,29 +129,18 @@ router.get('/search', async (req, res) => {
 
     const trimmedQuery = query.trim();
 
-    const cachedAmazon = await Cache.getCached(trimmedQuery, 'Amazon');
-    const cachedWalmart = await Cache.getCached(trimmedQuery, 'Walmart');
+    const cachedShopping = await Cache.getCached(trimmedQuery, 'GoogleShopping');
     const cachedFlipkart = await Cache.getCached(trimmedQuery, 'Flipkart');
 
     let allResults = [];
 
-    if (cachedAmazon && cachedAmazon.results.length > 0) {
-      allResults = allResults.concat(cachedAmazon.results);
+    if (cachedShopping && cachedShopping.results.length > 0) {
+      allResults = allResults.concat(cachedShopping.results);
     } else {
-      const amazonResults = await fetchAmazon(trimmedQuery);
-      if (amazonResults.length > 0) {
-        await Cache.setCache(trimmedQuery, 'Amazon', amazonResults);
-        allResults = allResults.concat(amazonResults);
-      }
-    }
-
-    if (cachedWalmart && cachedWalmart.results.length > 0) {
-      allResults = allResults.concat(cachedWalmart.results);
-    } else {
-      const walmartResults = await fetchWalmart(trimmedQuery);
-      if (walmartResults.length > 0) {
-        await Cache.setCache(trimmedQuery, 'Walmart', walmartResults);
-        allResults = allResults.concat(walmartResults);
+      const shoppingResults = await fetchGoogleShopping(trimmedQuery);
+      if (shoppingResults.length > 0) {
+        await Cache.setCache(trimmedQuery, 'GoogleShopping', shoppingResults);
+        allResults = allResults.concat(shoppingResults);
       }
     }
 
@@ -178,7 +154,6 @@ router.get('/search', async (req, res) => {
           allResults = allResults.concat(flipkartResults);
         }
       } catch (e) {
-        // Silently ignore Flipkart failures
       }
     }
 
